@@ -1,0 +1,13 @@
+program cuenta;
+var i, pos, neg : int;
+main {
+    i = 0 - 3;
+    pos = 0;
+    neg = 0;
+    while (i < 4) do [
+        if (i < 0) neg = neg + 1; else pos = pos + 1; ;
+        i = i + 1;
+    ] ;
+    print("p", pos, "n", neg);
+}
+end

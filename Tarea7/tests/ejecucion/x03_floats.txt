@@ -1,0 +1,10 @@
+program flotantes;
+var x, y : float; n : int;
+main {
+    n = 7;
+    x = n / 2;
+    y = x * 2 + 0.5;
+    if (y > 7) print("s", y); else print("n", y); ;
+    print(-n, -2.5);
+}
+end

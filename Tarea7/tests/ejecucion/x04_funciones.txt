@@ -1,0 +1,23 @@
+program funciones;
+var total : int;
+
+void muestra(v : int, f : float) [
+    {
+        print(v, f);
+    }
+];
+
+int suma(a : int, b : int) [
+    var t : int;
+    {
+        t = a + b;
+        return t;
+    }
+];
+
+main {
+    total = suma(suma(1, 2), suma(3, 4));
+    muestra(total, total / 4);
+    print(suma(total, 1));
+}
+end

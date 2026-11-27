@@ -54,3 +54,6 @@ add_subdirectory(Tarea5)
 
 # Tarea 6: direcciones virtuales, if/while y funciones
 add_subdirectory(Tarea6)
+
+# Tarea 7: memoria de ejecucion y maquina virtual
+add_subdirectory(Tarea7)

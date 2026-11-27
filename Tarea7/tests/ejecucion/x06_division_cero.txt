@@ -1,0 +1,7 @@
+program cero;
+var a : int; b : float;
+main {
+    a = 0;
+    b = 5 / a;
+}
+end
