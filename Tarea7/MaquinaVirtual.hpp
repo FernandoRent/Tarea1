@@ -1,69 +1,81 @@
 #pragma once
-// Tarea 7: maquina virtual de BabyDuck
-// Ejecuta la fila de cuadruplos, uno por uno, usando la memoria de ejecucion.
+// ============================================================
+// MaquinaVirtual.hpp  -  Ejecuta la fila de cuadruplos
+//   ejecutar(): un if por cada op, en este orden:
+//     aritmeticos, relacionales, =, saltos, print/read,
+//     funciones (ERA PARAM GOSUB RETURN ENDFUNC), END
+// ============================================================
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include "Cuadruplos.hpp"         // Cuadruplo, fila, VACIO, MemoriaVirtual
-#include "DirFunciones.hpp"       // para ERA / PARAM
+#include "Cuadruplos.hpp"
+#include "DirFunciones.hpp"
 #include "MemoriaEjecucion.hpp"
 
 class MaquinaVirtual {
 public:
+    // Crea las globales, carga las constantes y mete el marco de main
     MaquinaVirtual(const structures::Queue<Cuadruplo>& fila, const DirFunciones& dir,
                    const MemoriaVirtual& mv, const Funcion& programa)
         : fila(fila), dir(dir) {
-        // 1) Memoria global: tantas casillas como variables globales se dieron de alta
+        // Globales
         mem.globalInt.resize(mv.usadas(Segmento::GLOBAL, Tipo::INT));
         mem.globalFloat.resize(mv.usadas(Segmento::GLOBAL, Tipo::FLOAT));
 
-        // 2) Constantes: el texto ("5", "2.5", "\"a\"") se convierte a su valor
+        // Constantes: de texto a valor
         mem.cteInt.resize(mv.usadas(Segmento::CONSTANTE, Tipo::INT));
         mem.cteFloat.resize(mv.usadas(Segmento::CONSTANTE, Tipo::FLOAT));
         mem.cteString.resize(mv.usadas(Segmento::CONSTANTE, Tipo::STRING));
         for (const std::string& valor : mv.listaConstantes()) {
             int d = mv.direccionConstante(valor);
-            int c = d % 1000;
+            int c = d % 1000;                                     // casilla
             if (d / 1000 == 8)      mem.cteInt[c] = std::stoi(valor);
             else if (d / 1000 == 9) mem.cteFloat[c] = std::stod(valor);
-            else                    mem.cteString[c] = valor.substr(1, valor.size() - 2);  // sin comillas
+            else                    mem.cteString[c] = valor.substr(1, valor.size() - 2);
         }
 
-        // 3) Marco de main (sus temporales)
+        // Marco de main
         mem.marcos.push(Marco(programa.tam));
     }
 
-    // Ciclo principal: leer el cuadruplo actual, ejecutarlo, pasar al siguiente
+    // Ejecuta el cuadruplo ip y avanza; los saltos cambian ip; termina en END
     void ejecutar() {
-        int ip = 1;   // numero del cuadruplo actual (instruction pointer)
+        int ip = 1;   // cuadruplo actual
         while (true) {
-            const Cuadruplo& q = fila.at(ip - 1);
+            const Cuadruplo& q = fila.at(ip - 1);   // la fila empieza en 0
             const std::string& op = q.op;
 
+            // --- Operadores ---
             if (op == "+" || op == "-" || op == "*" || op == "/") {
                 double a = mem.leer(q.izq), b = mem.leer(q.der);
                 if (op == "/" && b == 0) throw std::runtime_error("division entre cero");
+                // ? : elige la operacion; la ultima opcion es "/"
                 double r = op == "+" ? a + b : op == "-" ? a - b : op == "*" ? a * b : a / b;
                 mem.escribir(q.res, r);
                 ip++;
             } else if (op == ">" || op == "<" || op == "!=") {
                 double a = mem.leer(q.izq), b = mem.leer(q.der);
+                // la ultima opcion es "!="
                 bool r = op == ">" ? a > b : op == "<" ? a < b : a != b;
                 mem.escribir(q.res, r);
                 ip++;
             } else if (op == "=") {
                 mem.escribir(q.res, mem.leer(q.izq));
                 ip++;
+
+            // --- Saltos ---
             } else if (op == "GOTO") {
                 ip = q.res;
             } else if (op == "GOTOF") {
-                ip = mem.leer(q.izq) == 0 ? q.res : ip + 1;
+                ip = mem.leer(q.izq) == 0 ? q.res : ip + 1;   // falso = saltar
+
+            // --- Entrada / salida ---
             } else if (op == "print") {
-                if (q.izq == VACIO) {                 // fin del print: salto de linea
+                if (q.izq == VACIO) {                 // fin del print
                     std::cout << "\n";
                     inicioLinea = true;
                 } else {
-                    if (!inicioLinea) std::cout << " ";   // espacio entre elementos
+                    if (!inicioLinea) std::cout << " ";
                     if (mem.esString(q.izq))                    std::cout << mem.leerString(q.izq);
                     else if (MemoriaEjecucion::esFloat(q.izq))  std::cout << mem.leer(q.izq);
                     else                                        std::cout << (int)mem.leer(q.izq);
@@ -75,30 +87,33 @@ public:
                 if (!(std::cin >> v)) throw std::runtime_error("no se pudo leer un numero");
                 mem.escribir(q.res, v);
                 ip++;
+
+            // --- Funciones ---
             } else if (op == "ERA") {
-                // Crear el marco de la funcion (todavia no se activa)
+                // marco nuevo, todavia sin activar
                 const Funcion* f = dir.buscarPorInicio(q.res);
-                mem.pendientes.push(Marco(f->tam));
+                mem.pendientes.push(Marco(f->tam));       // tamano calculado al compilar
                 llamadas.push(f);
                 ip++;
             } else if (op == "PARAM") {
-                // Copiar el argumento (del marco actual) al parametro k (del marco nuevo)
+                // argumento (marco actual) -> parametro res (marco nuevo)
                 const Funcion* f = llamadas.peek();
                 mem.escribirParametro(f->dirParametros[q.res - 1], mem.leer(q.izq));
                 ip++;
             } else if (op == "GOSUB") {
-                // Activar el marco nuevo y recordar a donde regresar
+                // activar el marco y guardar el regreso
                 Marco m = mem.pendientes.pop();
                 llamadas.pop();
-                m.regreso = ip + 1;
+                m.regreso = ip + 1;                       // el cuadruplo despues del GOSUB
                 mem.marcos.push(m);
                 ip = q.res;
             } else if (op == "RETURN") {
-                // Dejar el valor en la variable global de la funcion y terminarla
+                // resultado a la global de la funcion y salir
                 mem.escribir(q.res, mem.leer(q.izq));
-                ip = mem.marcos.pop().regreso;
+                ip = mem.marcos.pop().regreso;            // sacar el marco y volver
             } else if (op == "ENDFUNC") {
                 ip = mem.marcos.pop().regreso;
+
             } else if (op == "END") {
                 return;
             } else {
@@ -111,6 +126,6 @@ private:
     const structures::Queue<Cuadruplo>& fila;
     const DirFunciones& dir;
     MemoriaEjecucion mem;
-    structures::Stack<const Funcion*> llamadas;   // funcion de cada ERA pendiente (para PARAM)
-    bool inicioLinea = true;                      // para separar con espacios lo que imprime print
+    structures::Stack<const Funcion*> llamadas;   // funcion de cada ERA (la usa PARAM)
+    bool inicioLinea = true;
 };

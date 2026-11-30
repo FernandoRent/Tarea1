@@ -1,27 +1,23 @@
 #pragma once
-// Tarea 7: memoria de ejecucion de BabyDuck
-// Guarda los VALORES reales mientras corre el programa.
-// Se indexa con las mismas direcciones virtuales que genero el compilador:
-//
-//   segmento = dir / 1000      (1 = global int, 2 = global float, ... 10 = constante string)
-//   casilla  = dir % 1000      (posicion dentro de ese segmento)
+// ============================================================
+// MemoriaEjecucion.hpp  -  Valores mientras corre el programa
+//   segmento = dir / 1000      casilla = dir % 1000
 //
 //   1 global int     2 global float
-//   3 local int      4 local float                       <- en el marco de la funcion
-//   5 temporal int   6 temporal float   7 temporal bool  <- en el marco de la funcion
+//   3 local int      4 local float                       <- marco de la llamada
+//   5 temporal int   6 temporal float   7 temporal bool  <- marco de la llamada
 //   8 constante int  9 constante float  10 constante string
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "structures/Stack.hpp"   // pila propia (Tarea 1)
-#include "DirFunciones.hpp"       // Tamano (cuantas casillas pide cada funcion)
+#include "structures/Stack.hpp"
+#include "DirFunciones.hpp"
 
-// Un marco (registro de activacion): locales y temporales de UNA llamada.
-// Cada llamada tiene el suyo, asi la recursion no pisa valores.
+// Locales y temporales de una llamada (cada llamada tiene el suyo)
 struct Marco {
-    std::vector<int>    localInt, tempInt, tempBool;   // bool se guarda como 0 / 1
+    std::vector<int>    localInt, tempInt, tempBool;
     std::vector<double> localFloat, tempFloat;
-    int regreso = 0;   // cuadruplo al que se regresa despues de la llamada (GOSUB)
+    int regreso = 0;   // a donde volver al terminar
 
     Marco() = default;
     explicit Marco(const Tamano& t)
@@ -31,21 +27,21 @@ struct Marco {
 
 class MemoriaEjecucion {
 public:
-    // Memoria global (variables del programa y valores de retorno de las funciones)
+    // Globales (incluye donde dejan su resultado las funciones)
     std::vector<int>    globalInt;
     std::vector<double> globalFloat;
-    // Constantes (se llenan una vez, antes de ejecutar)
+    // Constantes (se cargan antes de ejecutar)
     std::vector<int>         cteInt;
     std::vector<double>      cteFloat;
     std::vector<std::string> cteString;
 
-    structures::Stack<Marco> marcos;      // marco de arriba = funcion que se esta ejecutando
-    structures::Stack<Marco> pendientes;  // marcos creados por ERA que aun no hacen GOSUB
+    structures::Stack<Marco> marcos;      // arriba = la funcion que corre
+    structures::Stack<Marco> pendientes;  // creados por ERA, esperando GOSUB
 
-    // Leer el valor de una direccion (int y bool regresan como double: 5 -> 5.0)
+    // Regresa el valor de la direccion; local y temporal se leen del marco de arriba
     double leer(int dir) {
-        int c = dir % 1000;
-        switch (dir / 1000) {
+        int c = dir % 1000;              // casilla dentro del segmento
+        switch (dir / 1000) {            // segmento (ver tabla de arriba)
             case 1:  return casilla(globalInt, c);
             case 2:  return casilla(globalFloat, c);
             case 3:  return casilla(marcos.peek().localInt, c);
@@ -59,27 +55,29 @@ public:
         throw std::runtime_error("direccion invalida " + std::to_string(dir));
     }
 
-    // Escribir un valor en una direccion; si el segmento es int se corta el decimal
+    // Guarda el valor en la direccion (en el marco de arriba)
     void escribir(int dir, double valor) {
         escribirEn(marcos.peek(), dir, valor);
     }
 
-    // PARAM: escribir en el marco NUEVO (el que creo ERA), no en el actual
+    // Guarda el valor en el marco que creo ERA (todavia no activo)
     void escribirParametro(int dir, double valor) {
         escribirEn(pendientes.peek(), dir, valor);
     }
 
-    // Es un letrero de print? (rango 10000)
+    // Regresa true si la direccion es un letrero (10000..)
     bool esString(int dir) const { return dir / 1000 == 10; }
+    // Regresa el texto del letrero
     const std::string& leerString(int dir) { return casilla(cteString, dir % 1000); }
 
-    // El tipo de la direccion es float?
+    // Regresa true si la direccion es de tipo float
     static bool esFloat(int dir) {
         int s = dir / 1000;
         return s == 2 || s == 4 || s == 6 || s == 9;
     }
 
 private:
+    // Guarda el valor en el marco m; si el segmento es int, corta el decimal
     void escribirEn(Marco& m, int dir, double valor) {
         int c = dir % 1000;
         switch (dir / 1000) {
@@ -94,7 +92,7 @@ private:
         throw std::runtime_error("no se puede escribir en " + std::to_string(dir));
     }
 
-    // Acceso a una casilla revisando que exista
+    // Regresa la casilla c del vector; si no existe, error
     template <typename T>
     static T& casilla(std::vector<T>& v, int c) {
         if (c < 0 || c >= (int)v.size())

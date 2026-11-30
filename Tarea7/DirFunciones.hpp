@@ -1,37 +1,38 @@
 #pragma once
-// Tarea 4: Directorio de Funciones y Tablas de Variables de BabyDuck
-// Tarea 6: cada variable guarda tambien su direccion virtual
-// Tarea 7: cada funcion guarda las direcciones de sus parametros
+// ============================================================
+// DirFunciones.hpp  -  Directorio de funciones y tablas de variables
+//   DirFunciones: nombre -> Funcion
+//   Funcion: firma, inicio, tamano y su TablaVariables
+//   TablaVariables: nombre -> Variable (tipo y direccion)
+// ============================================================
 #include <iostream>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "Semantica.hpp"
 
-// Una variable: su nombre, su tipo y su direccion virtual
 struct Variable {
     std::string nombre;
     Tipo tipo;
     int dir;
 };
 
-// Tabla de variables de UN scope (el global o el de una funcion).
-// unordered_map = tabla hash: buscar/insertar por nombre en O(1) promedio,
-// y no permite nombres repetidos (justo la regla del lenguaje).
+// Variables de un scope (global o una funcion)
 class TablaVariables {
 public:
+    // Regresa true si el nombre ya esta
     bool existe(const std::string& nombre) const {
         return vars.count(nombre) > 0;
     }
 
-    // Regresa false si ya existia (variable doblemente declarada)
+    // Agrega la variable; si ya existia, regresa false
     bool agregar(const std::string& nombre, Tipo tipo, int dir) {
         if (existe(nombre)) return false;
         vars[nombre] = Variable{nombre, tipo, dir};
         return true;
     }
 
-    // Regresa nullptr si no existe
+    // Regresa la variable; si no existe, nullptr
     const Variable* buscar(const std::string& nombre) const {
         auto it = vars.find(nombre);
         return it == vars.end() ? nullptr : &it->second;
@@ -47,48 +48,47 @@ private:
     std::unordered_map<std::string, Variable> vars;
 };
 
-// Cuantas casillas usa una funcion de cada tipo (para ERA)
+// Casillas que pide una funcion en cada llamada
 struct Tamano {
     int localInt = 0, localFloat = 0;
     int tempInt = 0, tempFloat = 0, tempBool = 0;
 };
 
-// Una funcion: tipo de retorno, firma (parametros en orden) y su tabla
 struct Funcion {
     std::string nombre;
     Tipo retorno;
-    std::vector<Tipo> parametros;   // vector: el orden importa para validar llamadas
-    std::vector<int> dirParametros; // Tarea 7: direccion local de cada parametro (para PARAM)
-    TablaVariables tabla;           // parametros + variables locales
-    int inicio = -1;                // Tarea 6: numero del primer cuadruplo de la funcion
-    int dirRetorno = -1;            // Tarea 6: direccion global donde deja su valor (si no es void)
-    Tamano tam;                     // Tarea 6: casillas que pide la funcion (ERA)
+    std::vector<Tipo> parametros;   // tipos en orden
+    std::vector<int> dirParametros; // donde PARAM copia cada argumento
+    TablaVariables tabla;           // parametros y locales
+    int inicio = -1;                // primer cuadruplo
+    int dirRetorno = -1;            // global donde deja su resultado
+    Tamano tam;
 };
 
-// Directorio de funciones: nombre -> Funcion.
-// El programa (scope global) se guarda como una funcion mas, tipo void.
+// El programa (global) tambien se guarda aqui, como funcion void
 class DirFunciones {
 public:
+    // Regresa true si el nombre ya esta
     bool existe(const std::string& nombre) const {
         return funcs.count(nombre) > 0;
     }
 
-    // Regresa false si ya existia (funcion doblemente declarada)
+    // Agrega la funcion vacia; si ya existia, regresa false
     bool agregar(const std::string& nombre, Tipo retorno) {
         if (existe(nombre)) return false;
-        Funcion f;
+        Funcion f;                  // tabla vacia, sin parametros todavia
         f.nombre = nombre;
         f.retorno = retorno;
         funcs[nombre] = f;
         return true;
     }
 
-    // Solo se llama con nombres que ya existen
+    // Regresa la funcion (debe existir)
     Funcion& buscar(const std::string& nombre) {
         return funcs.at(nombre);
     }
 
-    // Tarea 7: la VM busca la funcion por su primer cuadruplo (ERA trae ese numero)
+    // Regresa la funcion que empieza en ese cuadruplo; si ninguna, nullptr
     const Funcion* buscarPorInicio(int inicio) const {
         for (const auto& par : funcs)
             if (par.second.inicio == inicio) return &par.second;

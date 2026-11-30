@@ -1,102 +1,120 @@
-/* parser.hpp necesita conocer "Tipo" porque va dentro del %union */
+/* ============================================================
+   babyduck.y  -  Parser
+   Indice:
+     1. Variables globales del compilador
+     2. Funciones de apoyo
+     3. Tokens
+     4. Gramatica (en el orden en que se lee un programa):
+          programa -> vars -> funciones -> body/estatutos
+          -> assign, if, while, print, read, return
+          -> llamadas a funcion -> expresiones
+     5. main
+   Los puntos neuralgicos estan marcados como  // PN
+   (numerados PN1, PN2... cuando una regla tiene varios)
+   ============================================================ */
+
+/* El %union usa "Tipo", asi que parser.hpp necesita este include */
 %code requires {
 #include "DirFunciones.hpp"
 }
 
 %{
 #include <cstdio>
-#include <iostream>
-int yylex();
-void yyerror(const char* s);
-extern int yylineno;
-extern FILE* yyin;
-extern int errores_lexicos;   // viene del scanner (babyduck.l)
-
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
 #include <vector>
 #include "DirFunciones.hpp"
 #include "Cuadruplos.hpp"
-#include "MaquinaVirtual.hpp"        /* Tarea 7 */
+#include "MaquinaVirtual.hpp"
 
-/* ---- Estado semantico (Tarea 4) ---- */
-DirFunciones dir;                         // directorio de funciones
-std::string programaNombre;               // nombre del scope global
-std::string funcActual;                   // scope donde estamos ahorita
-std::vector<std::string> idsPendientes;   // ids de "a, b, c : int;" antes de saber el tipo
+int yylex();
+void yyerror(const char* s);
+extern int yylineno;
+extern FILE* yyin;
+extern int errores_lexicos;
 
-GeneradorCuadruplos gen;                  // Tarea 5: pilas + fila de cuadruplos (Tarea 6: + memoria)
+/* ------------------------------------------------------------
+   1. Variables globales del compilador
+   ------------------------------------------------------------ */
+DirFunciones dir;                         // funciones y sus tablas de variables
+std::string programaNombre;               // nombre del programa (scope global)
+std::string funcActual;                   // scope en el que se esta compilando
+std::vector<std::string> idsPendientes;   // ids de "a, b, c : int;" mientras llega el tipo
 
-/* Tarea 6: llamadas en curso. Pila porque una llamada puede ir dentro de
-   los argumentos de otra: f(g(x), y) */
-structures::Stack<std::string> pLlamadas;   // funcion que se esta llamando
-structures::Stack<int>         pArgs;       // cuantos argumentos lleva
+GeneradorCuadruplos gen;                  // pilas, fila de cuadruplos y memoria virtual
+CuboSemantico cubo;                       // tipo resultante de cada operacion
 
-CuboSemantico cubo;                       // para validar cada operacion
+// Llamadas abiertas. Son pilas porque puede haber f(g(x), y)
+structures::Stack<std::string> pLlamadas;   // nombre de la funcion llamada
+structures::Stack<int>         pArgs;       // argumentos que lleva
 
+/* ------------------------------------------------------------
+   2. Funciones de apoyo
+   ------------------------------------------------------------ */
+
+// Imprime el error con el numero de linea (despues va YYABORT)
 void errorSemantico(const std::string& msg) {
     std::cerr << "Error semantico en linea " << yylineno << ": " << msg << "\n";
 }
 
-/* Busca una variable: primero en el scope actual, luego en el global */
+// Busca la variable en la funcion actual; si no esta, en las globales; si tampoco, regresa nullptr
 const Variable* buscarVariable(const std::string& nombre) {
-    const Variable* v = dir.buscar(funcActual).tabla.buscar(nombre);
-    if (v == nullptr) v = dir.buscar(programaNombre).tabla.buscar(nombre);
-    return v;
+    const Variable* v = dir.buscar(funcActual).tabla.buscar(nombre);       // tabla de la funcion
+    if (v == nullptr) v = dir.buscar(programaNombre).tabla.buscar(nombre); // tabla global
+    return v;                                                              // nullptr = no existe
 }
 
-/* Meter un operando (su direccion) y su tipo (las dos pilas van a la par) */
+// Regresa GLOBAL si estamos en main; si no, LOCAL
+Segmento segmentoActual() {
+    return funcActual == programaNombre ? Segmento::GLOBAL : Segmento::LOCAL;
+}
+
+// Mete la direccion a pOperandos y su tipo a pTipos
 void meterOperando(int dir, Tipo tipo) {
     gen.pOperandos.push(dir);
     gen.pTipos.push(tipo);
 }
 
-/* Tarea 6: segmento donde va una variable nueva (global o local) */
-Segmento segmentoActual() {
-    return funcActual == programaNombre ? Segmento::GLOBAL : Segmento::LOCAL;
-}
-
-/* Tarea 6: direccion de una constante (la da de alta si es nueva).
-   Regresa false si ya no caben mas constantes de ese tipo. */
-bool meterConstante(const std::string& valor, Tipo tipo) {
-    int dir = gen.mem.constante(valor, tipo);
-    if (dir < 0) { errorSemantico("demasiadas constantes"); return false; }
-    meterOperando(dir, tipo);
-    return true;
-}
-
-/* Sacar el operando de arriba (cuando un estatuto ya uso la expresion) */
+// Saca y tira el operando de arriba (y su tipo)
 void sacarOperando() {
     gen.pOperandos.pop();
     gen.pTipos.pop();
 }
 
-/* Tarea 6: la condicion de if/while ya esta arriba de la pila; debe ser bool.
-   Genera (GOTOF, cond, , ___) y guarda su numero en la pila de saltos. */
-bool generarGotoF() {
-    int cond = gen.pOperandos.pop();
-    Tipo t = gen.pTipos.pop();
-    if (t != Tipo::BOOL) {
-        errorSemantico(std::string("la condicion debe ser bool, no ") + nombreTipo(t));
-        return false;
-    }
-    gen.generar("GOTOF", cond, VACIO, VACIO);   /* el destino se rellena despues */
-    gen.pSaltos.push(gen.siguiente() - 1);
+// Da direccion a la constante y la mete a la pila; si ya no caben, error
+bool meterConstante(const std::string& valor, Tipo tipo) {
+    int dir = gen.mem.constante(valor, tipo);   // si ya existia, reusa su direccion
+    if (dir < 0) { errorSemantico("demasiadas constantes"); return false; }
+    meterOperando(dir, tipo);
     return true;
 }
 
-/* Si el operador de arriba de la pila es op1, op2 u op3, resolverlo:
-   sacar 2 operandos, validar con el cubo, generar el cuadruplo
-   y meter el temporal con el tipo resultante.
-   Regresa false si los tipos no se pueden operar. */
+// Saca la condicion; si no es bool, error; si si, genera (GOTOF, cond, , ___) y guarda su numero en pSaltos
+bool generarGotoF() {
+    int cond = gen.pOperandos.pop();          // direccion de la condicion
+    Tipo t = gen.pTipos.pop();
+    if (t != Tipo::BOOL) {                    // solo > < != dan bool
+        errorSemantico(std::string("la condicion debe ser bool, no ") + nombreTipo(t));
+        return false;
+    }
+    gen.generar("GOTOF", cond, VACIO, VACIO); // destino vacio por ahora
+    gen.pSaltos.push(gen.siguiente() - 1);    // numero del GOTOF recien generado
+    return true;
+}
+
+// Si arriba de pOperadores esta op1, op2 u op3: saca el signo y 2 operandos,
+// pregunta al cubo, genera el cuadruplo y mete el temporal; si no, no hace nada.
+// Si el cubo da ERROR, regresa false
 bool resolverSi(const std::string& op1, const std::string& op2,
                 const std::string& op3 = "") {
     if (gen.pOperadores.isEmpty()) return true;
     std::string op = gen.pOperadores.peek();
-    if (op != op1 && op != op2 && op != op3) return true;
+    if (op != op1 && op != op2 && op != op3) return true;   // no es de este nivel
     gen.pOperadores.pop();
 
+    // sale primero el derecho (fue el ultimo en entrar)
     int der = gen.pOperandos.pop();  Tipo tDer = gen.pTipos.pop();
     int izq = gen.pOperandos.pop();  Tipo tIzq = gen.pTipos.pop();
 
@@ -106,47 +124,52 @@ bool resolverSi(const std::string& op1, const std::string& op2,
                        + op + " " + nombreTipo(tDer));
         return false;
     }
-    int temp = gen.nuevoTemporal(tRes);
+    int temp = gen.nuevoTemporal(tRes);       // 5000 / 6000 / 7000 segun el tipo
     if (temp < 0) { errorSemantico("demasiados temporales"); return false; }
-    gen.generar(op, izq, der, temp);
-    meterOperando(temp, tRes);
+    gen.generar(op, izq, der, temp);          // (op, izq, der, temp)
+    meterOperando(temp, tRes);                // el resultado sigue en la expresion
     return true;
 }
 %}
 
-
-/* Valores que pueden cargar los tokens y las reglas */
+/* ------------------------------------------------------------
+   3. Tokens
+   ------------------------------------------------------------ */
 %union {
-    char* texto;   /* nombre de un ID (lo llena el scanner) */
-    Tipo  tipo;    /* tipo que regresan las reglas type y typef */
+    char* texto;   // texto de ID y constantes (viene del scanner)
+    Tipo  tipo;    // lo que regresan type y typef
 }
 
 %token PROGRAM MAIN END VAR INT FLOAT VOID IF ELSE WHILE DO PRINT READ RETURN
 %token NE
 %token <texto> ID CTE_INT CTE_FLOAT CTE_STRING
 %type  <tipo>  type typef
+
 %%
 
-/* ---------- Programa ---------- */
+/* ------------------------------------------------------------
+   4. Gramatica
+   ------------------------------------------------------------ */
+
+/* ===== Programa ===== */
 programa : PROGRAM ID
-             {   /* PN1: crear el scope global en el directorio */
+             {   // PN1: alta del programa en el directorio y GOTO a main
                  programaNombre = $2;
                  funcActual = $2;
                  dir.agregar($2, Tipo::VOID);
                  free($2);
-                 /* Tarea 6: el primer cuadruplo salta a main (se rellena despues) */
-                 gen.generar("GOTO", VACIO, VACIO, VACIO);
+                 gen.generar("GOTO", VACIO, VACIO, VACIO);   // cuadruplo 1: salto a main
              }
            ';' vars funcs MAIN
-             {   /* Tarea 6: rellenar el GOTO main; main usa sus propios temporales */
-                 gen.rellenar(1, gen.siguiente());
+             {   // PN2: inicio de main
+                 gen.rellenar(1, gen.siguiente());           // el GOTO del cuadruplo 1 llega aqui
                  gen.mem.reiniciarLocales();
-                 dir.buscar(programaNombre).inicio = gen.siguiente();   /* Tarea 7 */
+                 dir.buscar(programaNombre).inicio = gen.siguiente();
              }
            body END
-             {   /* Tarea 6: fin del programa */
+             {   // PN3: fin del programa
                  gen.generar("END", VACIO, VACIO, VACIO);
-                 /* Tarea 7: cuantos temporales usa main (su marco en la VM) */
+                 // temporales que necesita main al ejecutarse
                  Tamano& t = dir.buscar(programaNombre).tam;
                  t.tempInt   = gen.mem.usadas(Segmento::TEMPORAL, Tipo::INT);
                  t.tempFloat = gen.mem.usadas(Segmento::TEMPORAL, Tipo::FLOAT);
@@ -154,11 +177,7 @@ programa : PROGRAM ID
              }
          ;
 
-funcs : func funcs
-      | %empty
-      ;
-
-/* ---------- Vars ---------- */
+/* ===== Declaracion de variables ===== */
 vars : VAR variables
      | %empty
      ;
@@ -168,13 +187,13 @@ variables : decl variables
           ;
 
 decl : ids ':' type ';'
-       {   /* PN3: meter cada id a la tabla del scope actual */
+       {   // PN: ya se sabe el tipo; cada id va a la tabla con su direccion
            for (const std::string& nombre : idsPendientes) {
                if (dir.buscar(funcActual).tabla.existe(nombre)) {
                    errorSemantico("variable doblemente declarada: " + nombre);
                    YYABORT;
                }
-               int d = gen.mem.pedir(segmentoActual(), $3);   /* Tarea 6: su direccion */
+               int d = gen.mem.pedir(segmentoActual(), $3);   // 1000.. global, 3000.. local
                if (d < 0) { errorSemantico("demasiadas variables"); YYABORT; }
                dir.buscar(funcActual).tabla.agregar(nombre, $3, d);
            }
@@ -182,27 +201,31 @@ decl : ids ':' type ';'
        }
      ;
 
-ids : ID { idsPendientes.push_back($1); free($1); } ',' ids   /* PN2: juntar ids */
+// PN: se juntan los nombres hasta que llegue el tipo
+ids : ID { idsPendientes.push_back($1); free($1); } ',' ids
     | ID { idsPendientes.push_back($1); free($1); }
     ;
 
-/* ---------- Type ---------- */
 type : INT   { $$ = Tipo::INT; }
      | FLOAT { $$ = Tipo::FLOAT; }
      ;
 
-/* ---------- Funcs ---------- */
+/* ===== Declaracion de funciones ===== */
+funcs : func funcs
+      | %empty
+      ;
+
 func : typef ID
-         {   /* PN4: dar de alta la funcion y cambiar al scope de la funcion */
+         {   // PN1: alta de la funcion y cambio a su scope
              if (!dir.agregar($2, $1)) {
                  errorSemantico(std::string("funcion doblemente declarada: ") + $2);
                  free($2);
                  YYABORT;
              }
-             funcActual = $2;
-             gen.mem.reiniciarLocales();   /* Tarea 6: locales y temporales desde el inicio */
+             funcActual = $2;                     // lo que se declare ahora es de la funcion
+             gen.mem.reiniciarLocales();          // locales desde 3000, temporales desde 5000
              if ($1 != Tipo::VOID) {
-                 /* Tarea 6: direccion global donde la funcion deja su valor */
+                 // variable global donde la funcion deja su resultado
                  int d = gen.mem.pedir(Segmento::GLOBAL, $1);
                  if (d < 0) { errorSemantico("demasiadas variables"); free($2); YYABORT; }
                  dir.buscar($2).dirRetorno = d;
@@ -210,20 +233,20 @@ func : typef ID
              free($2);
          }
        '(' parametro ')' '[' vars
-         {   /* Tarea 6: aqui empieza el codigo de la funcion */
+         {   // PN2: aqui empieza el codigo de la funcion (ERA y GOSUB apuntan aqui)
              dir.buscar(funcActual).inicio = gen.siguiente();
          }
        body ']' ';'
-         {   /* Tarea 6: ENDFUNC y guardar cuantas casillas uso (para ERA) */
+         {   // PN3: fin de la funcion
              gen.generar("ENDFUNC", VACIO, VACIO, VACIO);
+             // cuanta memoria pide la funcion en cada llamada (lo usa ERA)
              Tamano& t = dir.buscar(funcActual).tam;
              t.localInt   = gen.mem.usadas(Segmento::LOCAL, Tipo::INT);
              t.localFloat = gen.mem.usadas(Segmento::LOCAL, Tipo::FLOAT);
              t.tempInt    = gen.mem.usadas(Segmento::TEMPORAL, Tipo::INT);
              t.tempFloat  = gen.mem.usadas(Segmento::TEMPORAL, Tipo::FLOAT);
              t.tempBool   = gen.mem.usadas(Segmento::TEMPORAL, Tipo::BOOL);
-             /* PN6: al terminar la funcion, regresar al scope global */
-             funcActual = programaNombre;
+             funcActual = programaNombre;                        // de vuelta al global
          }
      ;
 
@@ -240,23 +263,23 @@ lista_parametro : param ',' lista_parametro
                 ;
 
 param : ID ':' type
-        {   /* PN5: el parametro va a la tabla de la funcion y a su firma */
+        {   // PN: el parametro es una variable local y tambien parte de la firma
             Funcion& f = dir.buscar(funcActual);
             if (f.tabla.existe($1)) {
                 errorSemantico(std::string("parametro repetido: ") + $1);
                 free($1);
                 YYABORT;
             }
-            int d = gen.mem.pedir(Segmento::LOCAL, $3);   /* Tarea 6: los parametros son locales */
+            int d = gen.mem.pedir(Segmento::LOCAL, $3);
             if (d < 0) { errorSemantico("demasiadas variables"); free($1); YYABORT; }
             f.tabla.agregar($1, $3, d);
-            f.parametros.push_back($3);
-            f.dirParametros.push_back(d);                 /* Tarea 7: la VM copia el argumento aqui */
+            f.parametros.push_back($3);       // firma: tipos en orden
+            f.dirParametros.push_back(d);     // donde PARAM copia cada argumento
             free($1);
         }
       ;
 
-/* ---------- Body ---------- */
+/* ===== Cuerpo y estatutos ===== */
 body : '{' statements '}'
      ;
 
@@ -264,20 +287,19 @@ statements : statement statements
            | %empty
            ;
 
-/* ---------- Statement ---------- */
 statement : assign
-          | return
           | condition
           | cycle
-          | f_call ';' { sacarOperando(); }   /* la llamada sola no usa su valor */
           | print
           | read
+          | return
+          | f_call ';' { sacarOperando(); }   // PN: llamada suelta, su valor no se usa
           | '[' statements ']'
           ;
 
-/* ---------- Assign ---------- */
+/* ===== Asignacion  (x = expresion;) ===== */
 assign : ID '='
-           {   /* PN: la variable debe existir; se mete con su tipo y se mete "=" */
+           {   // PN1: la variable debe existir; entra a la pila junto con "="
                const Variable* v = buscarVariable($1);
                if (v == nullptr) {
                    errorSemantico(std::string("variable no declarada: ") + $1);
@@ -288,10 +310,10 @@ assign : ID '='
                gen.pOperadores.push("=");
            }
          expresion ';'
-           {   /* PN: sacar valor, variable y "="; validar con el cubo; generar (=, valor, , var) */
-               gen.pOperadores.pop();
-               int valor = gen.pOperandos.pop();  Tipo tValor = gen.pTipos.pop();
-               int var   = gen.pOperandos.pop();  Tipo tVar   = gen.pTipos.pop();
+           {   // PN2: la expresion ya esta resuelta arriba de la pila
+               gen.pOperadores.pop();                                         // quita "="
+               int valor = gen.pOperandos.pop();  Tipo tValor = gen.pTipos.pop();   // lado derecho
+               int var   = gen.pOperandos.pop();  Tipo tVar   = gen.pTipos.pop();   // la variable
                if (cubo.resultado(tVar, tValor, Op::ASIG) == Tipo::ERROR) {
                    errorSemantico("no se puede asignar " + std::string(nombreTipo(tValor))
                                   + " a " + $1 + " (" + nombreTipo(tVar) + ")");
@@ -303,52 +325,52 @@ assign : ID '='
            }
        ;
 
-/* ---------- Condition ---------- */
+/* ===== If / else ===== */
 condition : cond_inicio statement ';'
-              {   /* PN: sin else, el GOTOF salta aqui (al final del if) */
+              {   // PN2: if sin else; el GOTOF salta aqui
                   gen.rellenar(gen.pSaltos.pop(), gen.siguiente());
               }
           | cond_inicio statement ELSE
-              {   /* PN: GOTO al final (salta el else); el GOTOF salta al inicio del else */
-                  gen.generar("GOTO", VACIO, VACIO, VACIO);
+              {   // PN3: fin del bloque verdadero
+                  gen.generar("GOTO", VACIO, VACIO, VACIO);   // brincar el else
                   int falso = gen.pSaltos.pop();
                   gen.pSaltos.push(gen.siguiente() - 1);
-                  gen.rellenar(falso, gen.siguiente());
+                  gen.rellenar(falso, gen.siguiente());        // GOTOF -> inicio del else
               }
             statement ';'
-              {   /* PN: el GOTO salta aqui (al final del if) */
+              {   // PN4: fin del else; el GOTO salta aqui
                   gen.rellenar(gen.pSaltos.pop(), gen.siguiente());
               }
           ;
 
-/* parte comun del if (asi Bison no ve dos acciones iguales en conflicto) */
+// Inicio comun de los dos if (evita un conflicto en Bison)
 cond_inicio : IF '(' expresion ')'
-                {   /* PN: la condicion debe ser bool; GOTOF pendiente */
+                {   // PN1: condicion lista -> GOTOF pendiente
                     if (!generarGotoF()) YYABORT;
                 }
             ;
 
-/* ---------- Cycle ---------- */
+/* ===== While ===== */
 cycle : WHILE
-          {   /* PN: guardar a donde regresar (inicio de la condicion) */
+          {   // PN1: recordar donde empieza la condicion
               gen.pSaltos.push(gen.siguiente());
           }
         '(' expresion ')'
-          {   /* PN: la condicion debe ser bool; GOTOF pendiente */
+          {   // PN2: condicion lista -> GOTOF pendiente
               if (!generarGotoF()) YYABORT;
           }
         DO statement ';'
-          {   /* PN: GOTO al inicio de la condicion; el GOTOF salta aqui (fuera del ciclo) */
-              int falso   = gen.pSaltos.pop();
-              int regreso = gen.pSaltos.pop();
-              gen.generar("GOTO", VACIO, VACIO, regreso);
-              gen.rellenar(falso, gen.siguiente());
+          {   // PN3: fin del cuerpo
+              int falso   = gen.pSaltos.pop();          // el GOTOF (entro al ultimo)
+              int regreso = gen.pSaltos.pop();          // inicio de la condicion
+              gen.generar("GOTO", VACIO, VACIO, regreso);   // volver a evaluar
+              gen.rellenar(falso, gen.siguiente());          // GOTOF -> salida
           }
       ;
 
-/* ---------- Print ---------- */
+/* ===== Print ===== */
 print : PRINT '(' print_list ')' ';'
-          {   /* Tarea 7: (print, , , ) sin valor = salto de linea al final del print */
+          {   // PN: fin del print, (print, , , ) = salto de linea
               gen.generar("print", VACIO, VACIO, VACIO);
           }
       ;
@@ -358,7 +380,7 @@ print_list : elemento ',' print_list
            ;
 
 elemento : expresion
-             {   /* PN: sacar el resultado y generar (print, valor, , ) */
+             {   // PN: imprimir el resultado de la expresion
                  int valor = gen.pOperandos.pop();
                  if (gen.pTipos.pop() == Tipo::VOID) {
                      errorSemantico("una funcion void no regresa valor para imprimir");
@@ -367,7 +389,7 @@ elemento : expresion
                  gen.generar("print", valor, VACIO, VACIO);
              }
          | CTE_STRING
-             {   /* PN: el letrero es una constante string (10000...) */
+             {   // PN: imprimir un letrero (constante 10000..)
                  int d = gen.mem.constante($1, Tipo::STRING);
                  free($1);
                  if (d < 0) { errorSemantico("demasiadas constantes"); YYABORT; }
@@ -375,9 +397,9 @@ elemento : expresion
              }
          ;
 
-/* ---------- Read ---------- */
+/* ===== Read ===== */
 read : READ '(' ID ')' ';'
-       {   /* PN: la variable debe existir; generar (read, , , var) */
+       {   // PN: la variable debe existir; (read, , , var)
            const Variable* v = buscarVariable($3);
            if (v == nullptr) {
                errorSemantico(std::string("variable no declarada: ") + $3);
@@ -389,27 +411,44 @@ read : READ '(' ID ')' ';'
        }
      ;
 
-/* ---------- F_Call (sin ';' para poder usarla dentro de FACTOR) ---------- */
+/* ===== Return ===== */
+return : RETURN expresion ';'
+           {   // PN: el valor va a la global de la funcion y la funcion termina
+               Funcion& f = dir.buscar(funcActual);
+               int valor = gen.pOperandos.pop();  Tipo t = gen.pTipos.pop();
+               if (f.retorno == Tipo::VOID) {
+                   errorSemantico("return en " + f.nombre + ", que no regresa valor");
+                   YYABORT;
+               }
+               if (cubo.resultado(f.retorno, t, Op::ASIG) == Tipo::ERROR) {
+                   errorSemantico("la funcion " + f.nombre + " regresa " + nombreTipo(f.retorno)
+                                  + ", no " + nombreTipo(t));
+                   YYABORT;
+               }
+               gen.generar("RETURN", valor, VACIO, f.dirRetorno);
+           }
+       ;
+
+/* ===== Llamada a funcion  (ERA, PARAM..., GOSUB) =====
+   No lleva ';' porque tambien se usa dentro de expresiones */
 f_call : ID
-           {   /* PN: la funcion debe existir; "(" = fondo falso para sus argumentos */
+           {   // PN1: la funcion debe existir; ERA y contador de argumentos en 0
                if (!dir.existe($1)) {
                    errorSemantico(std::string("funcion no declarada: ") + $1);
                    free($1);
                    YYABORT;
                }
-               gen.pOperadores.push("(");
-               /* Tarea 6: ERA (pedir espacio para la funcion) y empezar a contar argumentos */
+               gen.pOperadores.push("(");    // los argumentos no se mezclan con lo de afuera
                gen.generar("ERA", VACIO, VACIO, dir.buscar($1).inicio);
                pLlamadas.push($1);
                pArgs.push(0);
            }
          '(' llamada_f ')'
-           {   /* quitar el fondo falso */
-               gen.pOperadores.pop();
+           {   // PN3: revisar cuantos argumentos llegaron, GOSUB y tomar el resultado
+               gen.pOperadores.pop();                 // quita el "(" de PN1
                Funcion& f = dir.buscar($1);
                int k = pArgs.pop();
                pLlamadas.pop();
-               /* Tarea 6: deben venir todos los argumentos */
                if (k != (int)f.parametros.size()) {
                    errorSemantico("la funcion " + f.nombre + " espera "
                                   + std::to_string(f.parametros.size()) + " argumentos y recibio "
@@ -417,12 +456,11 @@ f_call : ID
                    free($1);
                    YYABORT;
                }
-               /* Tarea 6: GOSUB salta al inicio de la funcion */
                gen.generar("GOSUB", VACIO, VACIO, f.inicio);
                if (f.retorno == Tipo::VOID) {
-                   meterOperando(VACIO, Tipo::VOID);   /* no tiene valor */
+                   meterOperando(VACIO, Tipo::VOID);
                } else {
-                   /* copiar el valor que dejo la funcion a un temporal */
+                   // el resultado se copia a un temporal antes de otra llamada
                    int temp = gen.nuevoTemporal(f.retorno);
                    if (temp < 0) { errorSemantico("demasiados temporales"); free($1); YYABORT; }
                    gen.generar("=", f.dirRetorno, VACIO, temp);
@@ -441,9 +479,9 @@ funcion : argumento ',' funcion
         ;
 
 argumento : expresion
-              {   /* Tarea 6: validar el argumento contra el parametro y generar PARAM */
+              {   // PN2: cada argumento se revisa contra su parametro y genera PARAM
                   Funcion& f = dir.buscar(pLlamadas.peek());
-                  int k = pArgs.pop() + 1;            /* numero de este argumento (desde 1) */
+                  int k = pArgs.pop() + 1;            // este es el argumento k (desde 1)
                   pArgs.push(k);
                   int valor = gen.pOperandos.pop();  Tipo t = gen.pTipos.pop();
                   if (k > (int)f.parametros.size()) {
@@ -460,41 +498,44 @@ argumento : expresion
               }
           ;
 
-/* ---------- Expresion ---------- */
+/* ===== Expresiones =====
+   De menor a mayor prioridad:
+     expresion (> < !=)  ->  exp (+ -)  ->  termino (* /)  ->  factor
+   En cada operador hay 2 PN:
+     PN1 despues del signo: meterlo a pOperadores
+     PN2 despues del lado derecho: resolverSi genera el cuadruplo */
 expresion : exp
-          | exp '>' { gen.pOperadores.push(">"); }               /* PN: meter el operador */
-                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }  /* PN: resolver relacional */
-          | exp '<' { gen.pOperadores.push("<"); }
-                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }
-          | exp NE  { gen.pOperadores.push("!="); }
-                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }
+          | exp '>' { gen.pOperadores.push(">"); }   // PN1
+                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }   // PN2
+          | exp '<' { gen.pOperadores.push("<"); }   // PN1
+                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }   // PN2
+          | exp NE  { gen.pOperadores.push("!="); }   // PN1
+                exp { if (!resolverSi(">", "<", "!=")) YYABORT; }   // PN2
           ;
 
-/* ---------- EXP ---------- */
-exp : exp '+' { gen.pOperadores.push("+"); }            /* PN: meter el operador */
-          termino { if (!resolverSi("+", "-")) YYABORT; }   /* PN: resolver + o - */
-    | exp '-' { gen.pOperadores.push("-"); }
-          termino { if (!resolverSi("+", "-")) YYABORT; }
+exp : exp '+' { gen.pOperadores.push("+"); }   // PN1
+          termino { if (!resolverSi("+", "-")) YYABORT; }   // PN2
+    | exp '-' { gen.pOperadores.push("-"); }   // PN1
+          termino { if (!resolverSi("+", "-")) YYABORT; }   // PN2
     | termino
     ;
 
-/* ---------- Termino ---------- */
-termino : termino '*' { gen.pOperadores.push("*"); }       /* PN: meter el operador */
-              factor { if (!resolverSi("*", "/")) YYABORT; }  /* PN: resolver * o / */
-        | termino '/' { gen.pOperadores.push("/"); }
-              factor { if (!resolverSi("*", "/")) YYABORT; }
+termino : termino '*' { gen.pOperadores.push("*"); }   // PN1
+              factor { if (!resolverSi("*", "/")) YYABORT; }   // PN2
+        | termino '/' { gen.pOperadores.push("/"); }   // PN1
+              factor { if (!resolverSi("*", "/")) YYABORT; }   // PN2
         | factor
         ;
 
-/* ---------- Factor ---------- */
-factor : '(' { gen.pOperadores.push("("); }   /* PN: fondo falso */
-         expresion ')' { gen.pOperadores.pop(); }  /* PN: quitar fondo falso */
+factor : '(' { gen.pOperadores.push("("); }      // PN1: lo de adentro se resuelve aparte
+         expresion ')' { gen.pOperadores.pop(); }  // PN2: quitar el "("
        | variable
        | cte
        | f_call
-       | '+' variable                 /* +a es lo mismo que a */
+       | '+' variable
+       | '+' cte
        | '-' variable
-           {   /* PN: menos unario -> (-, 0, a, t) */
+           {   // PN: -a se genera como 0 - a
                int a = gen.pOperandos.pop();  Tipo t = gen.pTipos.pop();
                int cero = gen.mem.constante("0", Tipo::INT);
                int temp = gen.nuevoTemporal(t);
@@ -502,84 +543,68 @@ factor : '(' { gen.pOperadores.push("("); }   /* PN: fondo falso */
                gen.generar("-", cero, a, temp);
                meterOperando(temp, t);
            }
-       | '-' CTE_INT     /* constante negativa: se guarda directo como "-5" */
+       | '-' CTE_INT                               // PN: la constante se guarda ya negativa
            {   bool ok = meterConstante("-" + std::string($2), Tipo::INT);   free($2);
                if (!ok) YYABORT; }
        | '-' CTE_FLOAT
            {   bool ok = meterConstante("-" + std::string($2), Tipo::FLOAT); free($2);
                if (!ok) YYABORT; }
-       | '+' cte
        ;
 
-/* PN: una variable usada en una expresion debe estar declarada */
 variable : ID
-           {
+           {   // PN: la variable debe existir; entra su direccion y su tipo
                const Variable* v = buscarVariable($1);
                if (v == nullptr) {
                    errorSemantico(std::string("variable no declarada: ") + $1);
                    free($1);
                    YYABORT;
                }
-               meterOperando(v->dir, v->tipo);   /* Tarea 6: su direccion, no su nombre */
+               meterOperando(v->dir, v->tipo);
                free($1);
            }
          ;
 
-/* ---------- CTE ---------- */
-/* PN: meter la direccion de la constante (Tarea 6: tabla de constantes) */
+// PN: la constante entra a la pila con su direccion
 cte : CTE_INT   { bool ok = meterConstante($1, Tipo::INT);   free($1); if (!ok) YYABORT; }
     | CTE_FLOAT { bool ok = meterConstante($1, Tipo::FLOAT); free($1); if (!ok) YYABORT; }
     ;
 
-/* ---------- Return ---------- */
-return : RETURN expresion ';'
-           {   /* Tarea 6: solo en funciones que regresan valor; el tipo debe cuadrar */
-               Funcion& f = dir.buscar(funcActual);
-               int valor = gen.pOperandos.pop();  Tipo t = gen.pTipos.pop();
-               if (f.retorno == Tipo::VOID) {
-                   errorSemantico("return en " + f.nombre + ", que no regresa valor");
-                   YYABORT;
-               }
-               if (cubo.resultado(f.retorno, t, Op::ASIG) == Tipo::ERROR) {
-                   errorSemantico("la funcion " + f.nombre + " regresa " + nombreTipo(f.retorno)
-                                  + ", no " + nombreTipo(t));
-                   YYABORT;
-               }
-               gen.generar("RETURN", valor, VACIO, f.dirRetorno);
-           }
-       ;
-
 %%
 
+/* ------------------------------------------------------------
+   5. main: compilar y, si no hubo errores, ejecutar
+   ------------------------------------------------------------ */
+// Bison la llama si hay error de sintaxis
 void yyerror(const char* s) {
     std::cerr << "Error de sintaxis en linea " << yylineno << ": " << s << "\n";
 }
 
+// Compila el archivo; si hay error regresa 1; si no, imprime la fila y la ejecuta (con -c no ejecuta)
 int main(int argc, char* argv[]) {
-    if (argc > 1) yyin = std::fopen(argv[1], "r");   // leer el programa de un archivo
+    if (argc > 1) yyin = std::fopen(argv[1], "r");
     if (!yyin) { std::cerr << "No se pudo abrir el archivo\n"; return 2; }
-    if (yyparse() != 0 || errores_lexicos != 0) return 1;   // 1 = hubo error
+    if (yyparse() != 0 || errores_lexicos != 0) return 1;   // compila todo; 1 = error
 
-    // Opciones: -t muestra las tablas, -c solo compila (no ejecuta)
+    // -t: imprimir tablas    -c: solo compilar
     bool tablas = false, soloCompilar = false;
     for (int i = 2; i < argc; i++) {
         if (std::strcmp(argv[i], "-t") == 0) tablas = true;
         if (std::strcmp(argv[i], "-c") == 0) soloCompilar = true;
     }
     std::cout << "Programa aceptado\n";
-    if (tablas) dir.imprimir();                      // ver las tablas
-    gen.mem.imprimirConstantes();                    // Tarea 6: constantes y su direccion
-    gen.imprimir();                                  // Tarea 5: desplegar la fila
+    if (tablas) dir.imprimir();
+    gen.mem.imprimirConstantes();
+    gen.imprimir();
     if (soloCompilar) return 0;
 
-    // Tarea 7: ejecutar los cuadruplos con la maquina virtual
+    // Ejecutar los cuadruplos
     std::cout << "\n--- Ejecucion ---\n";
     try {
         MaquinaVirtual vm(gen.fila, dir, gen.mem, dir.buscar(programaNombre));
         vm.ejecutar();
     } catch (const std::exception& e) {
         std::cerr << "Error de ejecucion: " << e.what() << "\n";
-        return 3;                                    // 3 = error al ejecutar
+        return 3;                                    // error al ejecutar
     }
     return 0;
 }

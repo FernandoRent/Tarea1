@@ -1,7 +1,7 @@
 #pragma once
-// Tarea 6: direcciones virtuales de BabyDuck
-// Cada dato (variable, constante o temporal) recibe un numero.
-// El rango del numero dice su segmento y su tipo:
+// ============================================================
+// Memoria.hpp  -  Direcciones virtuales (en compilacion)
+// El rango de la direccion dice el segmento y el tipo:
 //
 //   Segmento    int          float        bool         string
 //   Global      1000-1999    2000-2999
@@ -20,15 +20,14 @@ class MemoriaVirtual {
 public:
     static const int TAM = 1000;   // casillas por segmento y tipo
 
-    // Pide la siguiente direccion libre de un segmento y tipo.
-    // Regresa -1 si ese rango ya se lleno.
+    // Regresa la siguiente direccion libre de ese segmento y tipo; si se lleno, -1
     int pedir(Segmento s, Tipo t) {
-        int idx = indice(s, t);
+        int idx = indice(s, t);                          // que rango es
         if (idx < 0 || contador[idx] >= TAM) return -1;
-        return base(idx) + contador[idx]++;
+        return base(idx) + contador[idx]++;              // inicio del rango + usadas
     }
 
-    // Cada funcion empieza sus locales y temporales desde el inicio del rango
+    // Regresa locales a 3000/4000 y temporales a 5000/6000/7000
     void reiniciarLocales() {
         for (Segmento s : {Segmento::LOCAL, Segmento::TEMPORAL})
             for (Tipo t : {Tipo::INT, Tipo::FLOAT, Tipo::BOOL}) {
@@ -37,27 +36,28 @@ public:
             }
     }
 
-    // Cuantas casillas se han usado de un segmento y tipo (para ERA)
+    // Regresa cuantas direcciones se han usado de ese segmento y tipo
     int usadas(Segmento s, Tipo t) const {
         int idx = indice(s, t);
         return idx < 0 ? 0 : contador[idx];
     }
 
-    // Tabla de constantes: la misma constante siempre tiene la misma direccion
+    // Si la constante ya existe, regresa su direccion; si no, le da una nueva
     int constante(const std::string& valor, Tipo t) {
         auto it = constantes.find(valor);
-        if (it != constantes.end()) return it->second;
-        int dir = pedir(Segmento::CONSTANTE, t);
+        if (it != constantes.end()) return it->second;   // ya existia
+        int dir = pedir(Segmento::CONSTANTE, t);         // nueva: 8000.., 9000.. o 10000..
         if (dir < 0) return -1;
         constantes[valor] = dir;
         ordenConstantes.push_back(valor);
         return dir;
     }
 
-    // Tarea 7: la maquina virtual carga las constantes con su valor
+    // Regresan las constantes y su direccion (para la VM)
     const std::vector<std::string>& listaConstantes() const { return ordenConstantes; }
     int direccionConstante(const std::string& valor) const { return constantes.at(valor); }
 
+    // Imprime la tabla de constantes
     void imprimirConstantes() const {
         std::cout << "\nTabla de constantes\n";
         for (const std::string& valor : ordenConstantes)
@@ -65,14 +65,15 @@ public:
     }
 
 private:
-    // 10 rangos en el orden de la tabla de arriba; la base es 1000 * (indice + 1)
+    // Un contador por rango, en el orden de la tabla de arriba
     int contador[10] = {0};
     std::unordered_map<std::string, int> constantes;   // valor -> direccion
-    std::vector<std::string> ordenConstantes;          // para imprimirlas en orden
+    std::vector<std::string> ordenConstantes;          // orden de alta
 
+    // Regresa el inicio del rango: 0 -> 1000, 1 -> 2000, ...
     static int base(int idx) { return (idx + 1) * TAM; }
 
-    // Posicion del rango en la tabla; -1 si esa combinacion no existe
+    // Regresa el numero de rango (0..9) de ese segmento y tipo; si no existe, -1
     static int indice(Segmento s, Tipo t) {
         switch (s) {
             case Segmento::GLOBAL:
