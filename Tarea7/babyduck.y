@@ -8,7 +8,7 @@
           programa -> vars -> funciones -> body/estatutos
           -> assign, if, while, print, read, return
           -> llamadas a funcion -> expresiones
-     5. main
+     5. main (compilar + guardar .obj + ejecutar, o -vm para ejecutar un .obj)
    Los puntos neuralgicos estan marcados como  // PN
    (numerados PN1, PN2... cuando una regla tiene varios)
    ============================================================ */
@@ -28,6 +28,7 @@
 #include "DirFunciones.hpp"
 #include "Cuadruplos.hpp"
 #include "MaquinaVirtual.hpp"
+#include "Objeto.hpp"
 
 int yylex();
 void yyerror(const char* s);
@@ -572,7 +573,7 @@ cte : CTE_INT   { bool ok = meterConstante($1, Tipo::INT);   free($1); if (!ok) 
 %%
 
 /* ------------------------------------------------------------
-   5. main: compilar y, si no hubo errores, ejecutar
+   5. main: compilar, guardar el .obj y ejecutar
    ------------------------------------------------------------ */
 // Bison la llama si hay error de sintaxis
 void yyerror(const char* s) {
@@ -581,6 +582,20 @@ void yyerror(const char* s) {
 
 // Compila el archivo; si hay error regresa 1; si no, imprime la fila y la ejecuta (con -c no ejecuta)
 int main(int argc, char* argv[]) {
+    // -vm archivo.obj: solo ejecutar un codigo objeto ya generado (sin compilar)
+    if (argc > 2 && std::strcmp(argv[1], "-vm") == 0) {
+        try {
+            programaNombre = cargarObj(argv[2], gen.fila, dir, gen.mem);
+            std::cout << "--- Ejecucion ---\n";
+            MaquinaVirtual vm(gen.fila, dir, gen.mem, dir.buscar(programaNombre));
+            vm.ejecutar();
+        } catch (const std::exception& e) {
+            std::cerr << "Error de ejecucion: " << e.what() << "\n";
+            return 3;
+        }
+        return 0;
+    }
+
     if (argc > 1) yyin = std::fopen(argv[1], "r");
     if (!yyin) { std::cerr << "No se pudo abrir el archivo\n"; return 2; }
     if (yyparse() != 0 || errores_lexicos != 0) return 1;   // compila todo; 1 = error
@@ -595,6 +610,11 @@ int main(int argc, char* argv[]) {
     if (tablas) dir.imprimir();
     gen.mem.imprimirConstantes();
     gen.imprimir();
+
+    // Codigo objeto: prog.txt -> prog.obj (en la carpeta desde donde se corre)
+    std::string obj = nombreObj(argv[1]);
+    if (guardarObj(obj, gen.fila, dir, gen.mem, programaNombre))
+        std::cout << "\nCodigo objeto: " << obj << "\n";
     if (soloCompilar) return 0;
 
     // Ejecutar los cuadruplos

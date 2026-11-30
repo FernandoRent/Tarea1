@@ -88,6 +88,9 @@ public:
         return funcs.at(nombre);
     }
 
+    // Regresa todas las funciones (para guardar el .obj)
+    const std::unordered_map<std::string, Funcion>& todas() const { return funcs; }
+
     // Regresa la funcion que empieza en ese cuadruplo; si ninguna, nullptr
     const Funcion* buscarPorInicio(int inicio) const {
         for (const auto& par : funcs)

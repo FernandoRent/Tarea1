@@ -73,3 +73,9 @@ foreach(caso ${CASOS_EJECUCION})
         set_tests_properties(babyduck7_${nombre} PROPERTIES WILL_FAIL TRUE)
     endif()
 endforeach()
+
+# Codigo objeto: la VM sola ejecuta el .obj que dejo la prueba x01
+add_test(NAME babyduck7_obj_x01 COMMAND babyduck7 -vm x01_factorial.obj)
+set_tests_properties(babyduck7_obj_x01 PROPERTIES
+    DEPENDS babyduck7_x01_factorial
+    PASS_REGULAR_EXPRESSION "f 120")
